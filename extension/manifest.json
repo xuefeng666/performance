@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "PerfPilot Bridge Injector",
+  "version": "1.0.0",
+  "description": "在强 CSP 页面（如知乎）注入 Bridge 探针：由扩展执行脚本，不经 script-src 白名单。",
+  "permissions": [
+    "activeTab",
+    "debugger",
+    "downloads",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "PerfPilot Bridge",
+    "default_popup": "popup.html"
+  }
+}
