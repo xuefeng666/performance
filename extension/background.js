@@ -1,6 +1,6 @@
 /**
  * MV3 Service Worker：握手后写入配置并注入 inject-main.js。
- * 另外：使用 chrome.debugger 的 Tracing 录制真实 trace 文件（自动开始/离开页面自动停止）。
+ * 另外：使用 chrome.debugger 的 Tracing 录制真实 trace 文件（手动开始/停止）。
  */
 
 const TRACE_CATEGORIES = [
@@ -28,9 +28,13 @@ const TRACE_CATEGORIES = [
  * endTimer:any
  * }>} */
 const traceSessions = new Map();
+/** @type {Map<number, { base:string, clientId:string, clientKey:string, pageUrl:string, updatedAt:number }>} */
+const bridgeTabConfigs = new Map();
 
 function formatLocalDateTime(d) {
-  const x = d instanceof Date ? d : new Date(d);
+  const raw = d == null ? Date.now() : d;
+  const x = raw instanceof Date ? raw : new Date(raw);
+  if (Number.isNaN(x.getTime())) return "invalid-time";
   const pad = (n) => (n < 10 ? "0" : "") + n;
   return (
     x.getFullYear() +
@@ -243,7 +247,7 @@ async function finalizeTraceRecording(tabId, fallbackReason) {
   const traceJson = JSON.stringify(traceObj);
   const traceSizeBytes = new TextEncoder().encode(traceJson).length;
   const fileName =
-    "perfpilot-traces/trace-" + safeHost(session.pageUrl) + "-" + formatLocalDateTimeFilePart() + ".json";
+    "perfpilot-traces/trace-" + safeHost(session.pageUrl) + "-" + formatLocalDateTimeFilePart(endedAt) + ".json";
   const downloadUrl = "data:application/json;charset=utf-8," + encodeURIComponent(traceJson);
 
   await new Promise((resolve) => {
@@ -330,11 +334,63 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  bridgeTabConfigs.delete(tabId);
   if (!traceSessions.has(tabId)) return;
   void stopTraceRecording(tabId, "tab_removed");
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.type === "BRIDGE_START_TRACE") {
+    (async () => {
+      const tabId = message.tabId;
+      if (!tabId) {
+        sendResponse({ ok: false, error: "missing tabId" });
+        return;
+      }
+      if (traceSessions.has(tabId)) {
+        sendResponse({ ok: true, started: false, message: "当前页已有进行中的 trace 录制" });
+        return;
+      }
+      const bridgeCfg = bridgeTabConfigs.get(tabId);
+      if (!bridgeCfg) {
+        sendResponse({ ok: false, error: "当前页尚未完成注入握手，请先点击注入探针" });
+        return;
+      }
+      let pageUrl = String(bridgeCfg.pageUrl || "");
+      try {
+        const pageResults = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: () => location.href,
+        });
+        pageUrl = String((pageResults && pageResults[0] && pageResults[0].result) || pageUrl || "");
+      } catch (_) {}
+      const traceStart = await startTraceRecording(tabId, pageUrl, {
+        base: bridgeCfg.base,
+        clientId: bridgeCfg.clientId,
+        clientKey: bridgeCfg.clientKey,
+      });
+      if (!traceStart.ok) {
+        sendBridgeEvent(
+          { base: bridgeCfg.base, clientId: bridgeCfg.clientId, clientKey: bridgeCfg.clientKey },
+          "perf_trace_error",
+          {
+            stage: "start",
+            error: traceStart.error || "trace start failed",
+            href: pageUrl,
+          },
+        );
+        sendResponse({ ok: false, error: traceStart.error || "trace start failed", traceStart });
+        return;
+      }
+      bridgeCfg.pageUrl = pageUrl;
+      bridgeCfg.updatedAt = Date.now();
+      bridgeTabConfigs.set(tabId, bridgeCfg);
+      sendResponse({ ok: true, started: true, traceStart });
+    })().catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+
   if (message.type === "BRIDGE_STOP_TRACE") {
     (async () => {
       const tabId = message.tabId;
@@ -449,21 +505,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       files: ["inject-main.js"],
     });
 
-    const traceStart = await startTraceRecording(tabId, page.u, {
+    bridgeTabConfigs.set(tabId, {
       base,
       clientId: j.clientId,
       clientKey: j.clientKey,
+      pageUrl: page.u,
+      updatedAt: Date.now(),
     });
-
-    if (!traceStart.ok) {
-      sendBridgeEvent({ base, clientId: j.clientId, clientKey: j.clientKey }, "perf_trace_error", {
-        stage: "start",
-        error: traceStart.error || "trace start failed",
-        href: page.u,
-      });
-    }
-
-    sendResponse({ ok: true, body: j, traceStart });
+    sendResponse({ ok: true, body: j, traceStart: { ok: false, skipped: true, reason: "manual_start_required" } });
   })().catch((e) => {
     sendResponse({ ok: false, error: String(e) });
   });

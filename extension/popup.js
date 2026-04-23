@@ -34,13 +34,39 @@ document.getElementById("go").addEventListener("click", async () => {
       secret,
     });
     if (res?.ok) {
-      const trace = res.traceStart || {};
-      const traceMsg = trace.ok
-        ? "trace 已启动"
-        : ("trace 启动失败: " + String(trace.error || "unknown"));
-      out(outEl, "成功（" + traceMsg + "）。\n" + JSON.stringify({ body: res.body, traceStart: trace }, null, 2));
+      out(
+        outEl,
+        "注入成功：现在可手动点击“开始录制 Trace”。\n" + JSON.stringify({ body: res.body }, null, 2),
+      );
     } else {
       out(outEl, "失败：\n" + JSON.stringify(res?.error ?? res, null, 2));
+    }
+  } catch (e) {
+    out(outEl, String(e));
+  }
+});
+
+document.getElementById("startTrace").addEventListener("click", async () => {
+  const outEl = document.getElementById("out");
+  out(outEl, "请求开始 Trace 录制…");
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) {
+    out(outEl, "无法获取当前标签页。");
+    return;
+  }
+  try {
+    const res = await chrome.runtime.sendMessage({
+      type: "BRIDGE_START_TRACE",
+      tabId: tab.id,
+    });
+    if (res?.ok) {
+      if (res.started) {
+        out(outEl, "Trace 录制已开始。");
+      } else {
+        out(outEl, res.message || "Trace 未开始");
+      }
+    } else {
+      out(outEl, "开始失败：\n" + JSON.stringify(res?.error ?? res, null, 2));
     }
   } catch (e) {
     out(outEl, String(e));
